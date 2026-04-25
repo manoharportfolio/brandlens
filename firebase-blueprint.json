@@ -1,0 +1,56 @@
+{
+  "entities": {
+    "ScanHistory": {
+      "title": "ScanHistory",
+      "description": "A record of a logo scan performed by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The UID of the user who performed the scan."
+        },
+        "brandName": {
+          "type": "string",
+          "description": "The name of the brand identified."
+        },
+        "similarityPercentage": {
+          "type": "number",
+          "description": "The similarity score of the logo."
+        },
+        "companyInfo": {
+          "type": "string",
+          "description": "Information about the company."
+        },
+        "symbolicMeaning": {
+          "type": "string",
+          "description": "The symbolic meaning of the logo."
+        },
+        "originalityInterpretation": {
+          "type": "string",
+          "description": "The interpretation of the logo's originality."
+        },
+        "foundingBackground": {
+          "type": "string",
+          "description": "The founding background of the company."
+        },
+        "scannedAt": {
+          "type": "timestamp",
+          "description": "The time the scan was performed."
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Base64 or URL of the scanned image."
+        }
+      },
+      "required": ["userId", "brandName", "similarityPercentage", "scannedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/history/{historyId}": {
+      "schema": {
+        "$ref": "#/entities/ScanHistory"
+      },
+      "description": "Stores the scan history for a specific user."
+    }
+  }
+}

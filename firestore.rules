@@ -1,0 +1,68 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{userId}/history
+    // Document ID: auto-generated
+    // Fields:
+    //   - userId: string (required, must match path userId)
+    //   - brandName: string (required)
+    //   - similarityPercentage: number (required)
+    //   - companyInfo: string (optional)
+    //   - symbolicMeaning: string (optional)
+    //   - originalityInterpretation: string (optional)
+    //   - foundingBackground: string (optional)
+    //   - scannedAt: timestamp (required)
+    //   - imageUrl: string (optional)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidScanHistory(userId) {
+      let data = request.resource.data;
+      return hasRequiredFields(['userId', 'brandName', 'similarityPercentage', 'scannedAt']) &&
+             hasOnlyAllowedFields(['userId', 'brandName', 'similarityPercentage', 'companyInfo', 'symbolicMeaning', 'originalityInterpretation', 'foundingBackground', 'scannedAt', 'imageUrl']) &&
+             data.userId == userId &&
+             data.brandName is string && data.brandName.size() < 200 &&
+             data.similarityPercentage is number && data.similarityPercentage >= 0 && data.similarityPercentage <= 100 &&
+             data.scannedAt is timestamp &&
+             (!('companyInfo' in data) || (data.companyInfo is string && data.companyInfo.size() < 5000)) &&
+             (!('symbolicMeaning' in data) || (data.symbolicMeaning is string && data.symbolicMeaning.size() < 5000)) &&
+             (!('originalityInterpretation' in data) || (data.originalityInterpretation is string && data.originalityInterpretation.size() < 5000)) &&
+             (!('foundingBackground' in data) || (data.foundingBackground is string && data.foundingBackground.size() < 5000)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() < 1000000)); // Allow base64 up to ~1MB
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+    match /users/{userId}/history/{historyId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidScanHistory(userId);
+      allow update: if isOwner(userId) && isValidScanHistory(userId);
+      allow delete: if isOwner(userId);
+    }
+  }
+}
