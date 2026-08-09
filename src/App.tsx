@@ -1,761 +1,578 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { motion } from 'motion/react';
-import { Upload, Search, ShieldAlert, CheckCircle, AlertTriangle, Loader2, Camera, X, LogIn, LogOut, History, Trash2 } from 'lucide-react';
-import { GoogleGenAI, Type } from '@google/genai';
-import emailjs from '@emailjs/browser';
-import { auth, db, signInWithGoogle, logout } from './firebase';
-import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, addDoc, query, orderBy, onSnapshot, deleteDoc, doc, serverTimestamp, getDocs, writeBatch } from 'firebase/firestore';
+import React, { useState } from 'react';
 
-interface AnalysisResult {
-  id?: string;
-  brandName: string;
-  companyInfo: string;
-  foundingBackground: string;
-  symbolicMeaning: string;
-  similarityPercentage: number;
-  originalityInterpretation: string;
-  scannedAt?: any;
-  imageUrl?: string;
-}
+// Hooks
+import { useAuth } from './hooks/useAuth';
+import { useCamera } from './hooks/useCamera';
+import { useHistory } from './hooks/useHistory';
+
+// Services
+import { analyzeLogoWithGemini } from './services/geminiService';
+import { saveAnalysisToHistory } from './services/historyService';
+import { reportSuspiciousLogo } from './services/reportService';
+
+// Components
+import Header from './components/Header';
+import Footer from './components/Footer';
+import LogoUploader from './components/LogoUploader';
+import AnalysisResult from './components/AnalysisResult';
+import HowItWorksModal from './components/HowItWorksModal';
+import AboutModal from './components/AboutModal';
+import HistoryModal from './components/HistoryModal';
+
+// Types
+import {
+  AnalysisResult as AnalysisResultType
+} from './types/analysis';
+
 
 export default function App() {
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [isReporting, setIsReporting] = useState(false);
-  const [reportSuccess, setReportSuccess] = useState(false);
-  const [isCameraActive, setIsCameraActive] = useState(false);
-  const [showHowItWorks, setShowHowItWorks] = useState(false);
-  const [showAbout, setShowAbout] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [history, setHistory] = useState<AnalysisResult[]>([]);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Cleanup camera on unmount
-  useEffect(() => {
-    return () => {
-      stopCamera();
-    };
-  }, []);
+  // --------------------------------------------------
+  // AUTHENTICATION
+  // --------------------------------------------------
 
-  // Auth state listener
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-    });
-    return () => unsubscribe();
-  }, []);
+  const { user } = useAuth();
 
-  // History listener
-  useEffect(() => {
-    if (!user) {
-      setHistory([]);
+
+  // --------------------------------------------------
+  // HISTORY
+  // --------------------------------------------------
+
+  const {
+    history,
+    deleteHistoryItem,
+    clearAllHistory
+  } = useHistory(user);
+
+
+  // --------------------------------------------------
+  // CAMERA
+  // --------------------------------------------------
+
+  const {
+    videoRef,
+    canvasRef,
+    isCameraActive,
+    startCamera,
+    stopCamera,
+    capturePhoto
+  } = useCamera();
+
+
+  // --------------------------------------------------
+  // LOGO / ANALYSIS STATE
+  // --------------------------------------------------
+
+  const [selectedFile, setSelectedFile] =
+    useState<File | null>(null);
+
+  const [previewUrl, setPreviewUrl] =
+    useState<string | null>(null);
+
+  const [isAnalyzing, setIsAnalyzing] =
+    useState(false);
+
+  const [analysis, setAnalysis] =
+    useState<AnalysisResultType | null>(null);
+
+  const [error, setError] =
+    useState<string | null>(null);
+
+
+  // --------------------------------------------------
+  // REPORT STATE
+  // --------------------------------------------------
+
+  const [isReporting, setIsReporting] =
+    useState(false);
+
+  const [reportSuccess, setReportSuccess] =
+    useState(false);
+
+
+  // --------------------------------------------------
+  // MODAL STATE
+  // --------------------------------------------------
+
+  const [showHowItWorks, setShowHowItWorks] =
+    useState(false);
+
+  const [showAbout, setShowAbout] =
+    useState(false);
+
+  const [showHistory, setShowHistory] =
+    useState(false);
+
+
+  // --------------------------------------------------
+  // FILE SELECT
+  // --------------------------------------------------
+
+  const handleFileSelect = (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+
+    const file = e.target.files?.[0];
+
+    if (!file) {
       return;
     }
 
-    const q = query(
-      collection(db, 'users', user.uid, 'history'),
-      orderBy('scannedAt', 'desc')
-    );
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const historyData: AnalysisResult[] = [];
-      snapshot.forEach((doc) => {
-        historyData.push({ id: doc.id, ...doc.data() } as AnalysisResult);
-      });
-      setHistory(historyData);
-    }, (error) => {
-      console.error("Error fetching history:", error);
-    });
+    setSelectedFile(file);
 
-    return () => unsubscribe();
-  }, [user]);
+    const url = URL.createObjectURL(file);
 
-  const startCamera = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { facingMode: 'environment' } 
-      });
-      
-      setIsCameraActive(true);
-      setSelectedFile(null);
-      setPreviewUrl(null);
-      setAnalysis(null);
-      setError(null);
+    setPreviewUrl(url);
 
-      // Wait for the next tick to ensure videoRef is available after state update
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-      }, 100);
-    } catch (err: any) {
-      setError('Failed to access camera: ' + err.message);
-    }
+    setAnalysis(null);
+
+    setError(null);
+
+    setReportSuccess(false);
+
   };
 
-  const stopCamera = () => {
-    if (videoRef.current && videoRef.current.srcObject) {
-      const stream = videoRef.current.srcObject as MediaStream;
-      stream.getTracks().forEach(track => track.stop());
-      videoRef.current.srcObject = null;
-    }
-    setIsCameraActive(false);
-  };
 
-  const capturePhoto = () => {
-    if (videoRef.current && canvasRef.current) {
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        
-        canvas.toBlob((blob) => {
-          if (blob) {
-            const file = new File([blob], "camera-capture.jpg", { type: "image/jpeg" });
-            setSelectedFile(file);
-            const url = URL.createObjectURL(file);
-            setPreviewUrl(url);
-            stopCamera();
-          }
-        }, 'image/jpeg', 0.9);
-      }
-    }
-  };
+  // --------------------------------------------------
+  // DRAG AND DROP
+  // --------------------------------------------------
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setSelectedFile(file);
-      const url = URL.createObjectURL(file);
-      setPreviewUrl(url);
-      setAnalysis(null);
-      setError(null);
-      setReportSuccess(false);
-    }
-  };
+  const handleDrop = (
+    e: React.DragEvent<HTMLDivElement>
+  ) => {
 
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+
     const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('image/')) {
-      setSelectedFile(file);
-      const url = URL.createObjectURL(file);
-      setPreviewUrl(url);
+
+    if (
+      !file ||
+      !file.type.startsWith('image/')
+    ) {
+      return;
+    }
+
+
+    setSelectedFile(file);
+
+    const url = URL.createObjectURL(file);
+
+    setPreviewUrl(url);
+
+    setAnalysis(null);
+
+    setError(null);
+
+    setReportSuccess(false);
+
+  };
+
+
+  // --------------------------------------------------
+  // START CAMERA
+  // --------------------------------------------------
+
+  const handleStartCamera = async () => {
+
+    try {
+
+      await startCamera();
+
+      setSelectedFile(null);
+
+      setPreviewUrl(null);
+
       setAnalysis(null);
+
       setError(null);
+
       setReportSuccess(false);
-    }
-  };
 
-  const analyzeLogo = async () => {
-    if (!selectedFile) return;
-
-    setIsAnalyzing(true);
-    setError(null);
-
-    try {
-      const reader = new FileReader();
-      reader.readAsDataURL(selectedFile);
-      
-      reader.onload = async () => {
-        try {
-          const base64Data = (reader.result as string).split(',')[1];
-          
-          const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-          
-          const imagePart = {
-            inlineData: {
-              mimeType: selectedFile.type,
-              data: base64Data,
-            },
-          };
-
-          const prompt = `Analyze the provided logo image.
-Identify the brand and provide the following details:
-1. Brand Name
-2. Company Info (Brief information about the company)
-3. Founding Background (When and how the company was founded)
-4. Symbolic Meaning (What the logo symbolizes)
-5. Similarity Percentage (AI-estimated similarity percentage to the known original logo, 0-100)
-6. Originality Interpretation (Explanation of whether the logo appears original or potentially modified based on the similarity percentage and visual cues.)
-
-If the logo is completely unrecognizable, provide a best guess or state that it is unknown.`;
-
-          const response = await ai.models.generateContent({
-            model: 'gemini-3-flash-preview',
-            contents: { parts: [imagePart, { text: prompt }] },
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  brandName: { type: Type.STRING },
-                  companyInfo: { type: Type.STRING },
-                  foundingBackground: { type: Type.STRING },
-                  symbolicMeaning: { type: Type.STRING },
-                  similarityPercentage: { type: Type.NUMBER },
-                  originalityInterpretation: { type: Type.STRING },
-                },
-                required: ['brandName', 'companyInfo', 'foundingBackground', 'symbolicMeaning', 'similarityPercentage', 'originalityInterpretation'],
-              },
-            },
-          });
-
-          const resultText = response.text;
-          if (!resultText) {
-            throw new Error('No response from Gemini API');
-          }
-
-          const result = JSON.parse(resultText);
-          setAnalysis(result);
-
-          // Save to history if logged in
-          if (auth.currentUser) {
-            try {
-              await addDoc(collection(db, 'users', auth.currentUser.uid, 'history'), {
-                ...result,
-                userId: auth.currentUser.uid,
-                imageUrl: `data:${selectedFile.type};base64,${base64Data}`,
-                scannedAt: serverTimestamp()
-              });
-            } catch (err) {
-              console.error("Failed to save history:", err);
-            }
-          }
-        } catch (err: any) {
-          console.error('Error analyzing logo:', err);
-          setError(err.message || 'Failed to analyze logo');
-        } finally {
-          setIsAnalyzing(false);
-        }
-      };
-      
-      reader.onerror = () => {
-        setError('Failed to read file');
-        setIsAnalyzing(false);
-      };
     } catch (err: any) {
-      setError(err.message);
-      setIsAnalyzing(false);
-    }
-  };
 
-  const reportLogo = async () => {
-    if (!analysis) return;
-
-    setIsReporting(true);
-    setError(null);
-
-    try {
-      const templateParams = {
-        brand_name: analysis.brandName,
-        similarity_percentage: analysis.similarityPercentage,
-        company_info: analysis.companyInfo,
-        symbolic_meaning: analysis.symbolicMeaning,
-        originality_interpretation: analysis.originalityInterpretation,
-        message: `Suspicious Logo Report:
-Brand: ${analysis.brandName}
-Similarity: ${analysis.similarityPercentage}%
-Interpretation: ${analysis.originalityInterpretation}
-Company Info: ${analysis.companyInfo}`
-      };
-
-      await emailjs.send(
-        'service_z1dg0hz',
-        'template_5mryj7e',
-        templateParams,
-        '9eTKwirHBfUAS1VMX'
+      console.error(
+        'Camera error:',
+        err
       );
 
-      setReportSuccess(true);
+      setError(
+        err.message ||
+        'Failed to access camera'
+      );
+
+    }
+
+  };
+
+
+  // --------------------------------------------------
+  // CAPTURE PHOTO
+  // --------------------------------------------------
+
+  const handleCapturePhoto = async () => {
+
+    try {
+
+      const file = await capturePhoto();
+
+      if (!file) {
+        return;
+      }
+
+
+      setSelectedFile(file);
+
+      const url = URL.createObjectURL(file);
+
+      setPreviewUrl(url);
+
+      setAnalysis(null);
+
+      setError(null);
+
+      setReportSuccess(false);
+
     } catch (err: any) {
-      console.error('EmailJS Error:', err);
-      setError('Failed to send report. Please try again.');
+
+      console.error(
+        'Capture error:',
+        err
+      );
+
+      setError(
+        err.message ||
+        'Failed to capture photo'
+      );
+
+    }
+
+  };
+
+
+  // --------------------------------------------------
+  // ANALYZE LOGO
+  // --------------------------------------------------
+
+  const analyzeLogo = async () => {
+
+    if (!selectedFile) {
+      return;
+    }
+
+
+    setIsAnalyzing(true);
+
+    setError(null);
+
+
+    try {
+
+      const {
+        result,
+        base64Data
+      } = await analyzeLogoWithGemini(
+        selectedFile
+      );
+
+
+      // Show result on screen
+      setAnalysis(result);
+
+
+      // Save result to history if user is logged in
+      if (user) {
+
+        try {
+
+          await saveAnalysisToHistory(
+            user.uid,
+            result,
+            selectedFile,
+            base64Data
+          );
+
+        } catch (historyError) {
+
+          console.error(
+            'Failed to save history:',
+            historyError
+          );
+
+        }
+
+      }
+
+    } catch (err: any) {
+
+      console.error(
+        'Error analyzing logo:',
+        err
+      );
+
+      setError(
+        err.message ||
+        'Failed to analyze logo'
+      );
+
     } finally {
+
+      setIsAnalyzing(false);
+
+    }
+
+  };
+
+
+  // --------------------------------------------------
+  // REPORT LOGO
+  // --------------------------------------------------
+
+  const reportLogo = async () => {
+
+    if (!analysis) {
+      return;
+    }
+
+
+    setIsReporting(true);
+
+    setError(null);
+
+
+    try {
+
+      await reportSuspiciousLogo(
+        analysis
+      );
+
+
+      setReportSuccess(true);
+
+    } catch (err: any) {
+
+      console.error(
+        'EmailJS Error:',
+        err
+      );
+
+      setError(
+        'Failed to send report. Please try again.'
+      );
+
+    } finally {
+
       setIsReporting(false);
+
     }
+
   };
 
-  const deleteHistoryItem = async (id: string) => {
-    if (!user) return;
-    try {
-      await deleteDoc(doc(db, 'users', user.uid, 'history', id));
-    } catch (err) {
-      console.error("Failed to delete history item:", err);
-    }
-  };
 
-  const clearAllHistory = async () => {
-    if (!user) return;
-    try {
-      const q = query(collection(db, 'users', user.uid, 'history'));
-      const snapshot = await getDocs(q);
-      const batch = writeBatch(db);
-      snapshot.docs.forEach((document) => {
-        batch.delete(document.ref);
-      });
-      await batch.commit();
-    } catch (err) {
-      console.error("Failed to clear history:", err);
-    }
-  };
+  // --------------------------------------------------
+  // UI
+  // --------------------------------------------------
 
   return (
+
     <div className="min-h-screen flex flex-col bg-neutral-50 text-neutral-900 font-sans selection:bg-indigo-100 selection:text-indigo-900">
-      <header className="bg-white border-b border-neutral-200 sticky top-0 z-10">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="bg-indigo-600 p-2 rounded-lg">
-              <Search className="w-5 h-5 text-white" />
-            </div>
-            <h1 className="text-xl font-semibold tracking-tight text-neutral-900">BrandLens</h1>
-          </div>
-          <nav className="hidden sm:flex items-center gap-6 text-sm font-medium text-neutral-500">
-            <button onClick={() => setShowHowItWorks(true)} className="hover:text-neutral-900 transition-colors">How it works</button>
-            <button onClick={() => setShowAbout(true)} className="hover:text-neutral-900 transition-colors">About</button>
-            {user ? (
-              <>
-                <button onClick={() => setShowHistory(true)} className="hover:text-neutral-900 transition-colors flex items-center gap-1">
-                  <History className="w-4 h-4" /> History
-                </button>
-                <button onClick={logout} className="hover:text-neutral-900 transition-colors flex items-center gap-1">
-                  <LogOut className="w-4 h-4" /> Logout
-                </button>
-              </>
-            ) : (
-              <button onClick={signInWithGoogle} className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors flex items-center gap-2">
-                <LogIn className="w-4 h-4" /> Login
-              </button>
-            )}
-          </nav>
-        </div>
-      </header>
+
+
+      {/* ==================================================
+          HEADER
+          ================================================== */}
+
+      <Header
+
+        user={user}
+
+        onHowItWorks={() =>
+          setShowHowItWorks(true)
+        }
+
+        onAbout={() =>
+          setShowAbout(true)
+        }
+
+        onHistory={() =>
+          setShowHistory(true)
+        }
+
+      />
+
+
+      {/* ==================================================
+          MAIN
+          ================================================== */}
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+
+
+        {/* PAGE INTRO */}
+
         <div className="text-center max-w-2xl mx-auto mb-12">
+
           <h2 className="text-4xl font-bold tracking-tight text-neutral-900 mb-4">
+
             Identify and verify any brand logo
+
           </h2>
+
+
           <p className="text-lg text-neutral-600">
+
             Upload a logo to instantly discover its brand identity, history, and check for potential modifications or inauthenticity.
+
           </p>
+
         </div>
+
+
+        {/* ==================================================
+            CONTENT GRID
+            ================================================== */}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-5 space-y-6">
-            <div className="bg-white p-6 rounded-2xl shadow-sm border border-neutral-200">
-              <h3 className="text-lg font-medium text-neutral-900 mb-4">Upload Logo</h3>
-              
-              <div
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={handleDrop}
-                className={`relative border-2 border-dashed rounded-xl p-8 text-center transition-colors ${
-                  previewUrl ? 'border-indigo-200 bg-indigo-50/50' : 'border-neutral-300 hover:border-neutral-400 bg-neutral-50'
-                }`}
-              >
-                {isCameraActive ? (
-                  <div className="space-y-4">
-                    <div className="relative rounded-lg overflow-hidden bg-black aspect-video flex items-center justify-center">
-                      <video 
-                        ref={videoRef} 
-                        autoPlay 
-                        playsInline 
-                        className="w-full h-full object-cover"
-                      />
-                      <canvas ref={canvasRef} className="hidden" />
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          stopCamera();
-                        }}
-                        className="absolute top-2 right-2 p-2 bg-black/50 hover:bg-black/70 text-white rounded-full transition-colors"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
-                    </div>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        capturePhoto();
-                      }}
-                      className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
-                    >
-                      <Camera className="w-5 h-5" />
-                      Take Photo
-                    </button>
-                  </div>
-                ) : previewUrl ? (
-                  <div className="space-y-4">
-                    <img
-                      src={previewUrl}
-                      alt="Logo preview"
-                      className="max-h-48 mx-auto object-contain rounded-lg"
-                    />
-                    <div className="flex gap-2 justify-center">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          startCamera();
-                        }}
-                        className="px-4 py-2 bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-50 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
-                      >
-                        <Camera className="w-4 h-4" />
-                        Retake
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const input = document.createElement('input');
-                          input.type = 'file';
-                          input.accept = 'image/*';
-                          input.onchange = (e: any) => handleFileSelect(e);
-                          input.click();
-                        }}
-                        className="px-4 py-2 bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-50 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
-                      >
-                        <Upload className="w-4 h-4" />
-                        Upload New
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-6">
-                    <div className="mx-auto w-16 h-16 bg-white rounded-full shadow-sm border border-neutral-200 flex items-center justify-center">
-                      <Camera className="w-8 h-8 text-neutral-400" />
-                    </div>
-                    <div>
-                      <p className="text-base font-medium text-neutral-900">Scan a logo</p>
-                      <p className="text-sm text-neutral-500 mt-1">Take a photo or upload an image</p>
-                    </div>
-                    <div className="flex flex-col sm:flex-row gap-3 justify-center">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          startCamera();
-                        }}
-                        className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
-                      >
-                        <Camera className="w-5 h-5" />
-                        Open Camera
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const input = document.createElement('input');
-                          input.type = 'file';
-                          input.accept = 'image/*';
-                          input.onchange = (e: any) => handleFileSelect(e);
-                          input.click();
-                        }}
-                        className="px-6 py-2.5 bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-50 rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
-                      >
-                        <Upload className="w-5 h-5" />
-                        Upload Image
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
 
-              <button
-                onClick={analyzeLogo}
-                disabled={!selectedFile || isAnalyzing}
-                className={`w-full mt-6 py-3 px-4 rounded-xl font-medium flex items-center justify-center gap-2 transition-all ${
-                  !selectedFile || isAnalyzing
-                    ? 'bg-neutral-100 text-neutral-400 cursor-not-allowed'
-                    : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm hover:shadow'
-                }`}
-              >
-                {isAnalyzing ? (
-                  <>
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    Analyzing Logo...
-                  </>
-                ) : (
-                  <>
-                    <Search className="w-5 h-5" />
-                    Analyze Logo
-                  </>
-                )}
-              </button>
 
-              {error && (
-                <div className="mt-4 p-4 bg-red-50 text-red-700 rounded-xl text-sm flex items-start gap-3 border border-red-100">
-                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-                  <p>{error}</p>
-                </div>
-              )}
-            </div>
-          </div>
+          {/* LOGO UPLOADER */}
 
-          <div className="lg:col-span-7">
-            {analysis ? (
-              <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="bg-white rounded-2xl shadow-sm border border-neutral-200 overflow-hidden"
-              >
-                <div className="p-6 sm:p-8 border-b border-neutral-100">
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <h2 className="text-3xl font-bold tracking-tight text-neutral-900">
-                        {analysis.brandName}
-                      </h2>
-                      <p className="text-neutral-500 mt-1 text-lg">Brand Analysis Report</p>
-                    </div>
-                    
-                    <div className="text-right">
-                      <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-neutral-100 text-sm font-medium text-neutral-700 mb-2">
-                        Similarity Score
-                      </div>
-                      <div className="flex items-baseline justify-end gap-1">
-                        <span className={`text-3xl font-bold tracking-tight ${
-                          analysis.similarityPercentage >= 90 ? 'text-emerald-600' :
-                          analysis.similarityPercentage >= 70 ? 'text-amber-600' : 'text-red-600'
-                        }`}>
-                          {analysis.similarityPercentage}%
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+          <LogoUploader
 
-                <div className="p-6 sm:p-8 space-y-8">
-                  <section>
-                    <h3 className="text-sm font-semibold text-neutral-900 uppercase tracking-wider mb-3">Company Information</h3>
-                    <p className="text-neutral-700 leading-relaxed">{analysis.companyInfo}</p>
-                  </section>
+            selectedFile={selectedFile}
 
-                  <section>
-                    <h3 className="text-sm font-semibold text-neutral-900 uppercase tracking-wider mb-3">Founding Background</h3>
-                    <p className="text-neutral-700 leading-relaxed">{analysis.foundingBackground}</p>
-                  </section>
+            previewUrl={previewUrl}
 
-                  <section>
-                    <h3 className="text-sm font-semibold text-neutral-900 uppercase tracking-wider mb-3">Symbolic Meaning</h3>
-                    <p className="text-neutral-700 leading-relaxed">{analysis.symbolicMeaning}</p>
-                  </section>
+            isAnalyzing={isAnalyzing}
 
-                  <div className={`p-5 rounded-xl border ${
-                    analysis.similarityPercentage >= 90 ? 'bg-emerald-50 border-emerald-100' :
-                    analysis.similarityPercentage >= 70 ? 'bg-amber-50 border-amber-100' : 'bg-red-50 border-red-100'
-                  }`}>
-                    <div className="flex items-start gap-3">
-                      {analysis.similarityPercentage >= 90 ? (
-                        <CheckCircle className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
-                      ) : analysis.similarityPercentage >= 70 ? (
-                        <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
-                      ) : (
-                        <ShieldAlert className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
-                      )}
-                      <div>
-                        <h4 className={`font-medium ${
-                          analysis.similarityPercentage >= 90 ? 'text-emerald-900' :
-                          analysis.similarityPercentage >= 70 ? 'text-amber-900' : 'text-red-900'
-                        }`}>Authenticity Assessment</h4>
-                        <p className={`mt-1 text-sm ${
-                          analysis.similarityPercentage >= 90 ? 'text-emerald-700' :
-                          analysis.similarityPercentage >= 70 ? 'text-amber-700' : 'text-red-700'
-                        }`}>
-                          {analysis.originalityInterpretation}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+            error={error}
 
-                <div className="p-6 sm:p-8 bg-neutral-50 border-t border-neutral-100">
-                  <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-                    <p className="text-sm text-neutral-500">
-                      Does this logo look suspicious or misleading?
-                    </p>
-                    <button
-                      onClick={reportLogo}
-                      disabled={isReporting || reportSuccess}
-                      className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
-                        reportSuccess
-                          ? 'bg-emerald-100 text-emerald-700 cursor-default'
-                          : 'bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-50 hover:text-neutral-900 shadow-sm'
-                      }`}
-                    >
-                      {reportSuccess ? (
-                        <>
-                          <CheckCircle className="w-4 h-4" />
-                          Report Submitted
-                        </>
-                      ) : isReporting ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          Submitting...
-                        </>
-                      ) : (
-                        <>
-                          <ShieldAlert className="w-4 h-4" />
-                          Report Suspicious Logo
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </motion.div>
-            ) : (
-              <div className="h-full min-h-[400px] flex flex-col items-center justify-center text-center p-8 border-2 border-dashed border-neutral-200 rounded-2xl bg-neutral-50/50">
-                <div className="w-16 h-16 bg-white rounded-full shadow-sm border border-neutral-100 flex items-center justify-center mb-4">
-                  <Search className="w-8 h-8 text-neutral-300" />
-                </div>
-                <h3 className="text-lg font-medium text-neutral-900 mb-2">No Analysis Yet</h3>
-                <p className="text-neutral-500 max-w-sm">
-                  Upload a logo image and click "Analyze Logo" to see the brand details, history, and authenticity assessment here.
-                </p>
-              </div>
-            )}
-          </div>
+            isCameraActive={isCameraActive}
+
+
+            videoRef={videoRef}
+
+            canvasRef={canvasRef}
+
+
+            startCamera={
+              handleStartCamera
+            }
+
+            stopCamera={
+              stopCamera
+            }
+
+            capturePhoto={
+              handleCapturePhoto
+            }
+
+
+            handleFileSelect={
+              handleFileSelect
+            }
+
+            handleDrop={
+              handleDrop
+            }
+
+
+            analyzeLogo={
+              analyzeLogo
+            }
+
+          />
+
+
+          {/* ANALYSIS RESULT */}
+
+          <AnalysisResult
+
+            analysis={analysis}
+
+            isReporting={isReporting}
+
+            reportSuccess={reportSuccess}
+
+            reportLogo={reportLogo}
+
+          />
+
         </div>
+
       </main>
 
-      <footer className="bg-white border-t border-neutral-200 mt-auto">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <Search className="w-4 h-4 text-indigo-600" />
-            <span className="text-sm font-semibold text-neutral-900">BrandLens</span>
-          </div>
-          <p className="text-sm text-neutral-500">
-            &copy; {new Date().getFullYear()} BrandLens. All rights reserved.
-          </p>
-          <div className="flex items-center gap-4 text-sm text-neutral-500">
-            <a href="#" className="hover:text-neutral-900 transition-colors">Privacy</a>
-            <a href="#" className="hover:text-neutral-900 transition-colors">Terms</a>
-          </div>
-        </div>
-      </footer>
 
-      {/* Modals */}
-      {showHowItWorks && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-2xl p-6 max-w-md w-full shadow-xl relative"
-          >
-            <button
-              onClick={() => setShowHowItWorks(false)}
-              className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100 rounded-full transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <h3 className="text-xl font-bold text-neutral-900 mb-4">How it works</h3>
-            <div className="space-y-4 text-neutral-600">
-              <p><strong>1. Upload or Scan:</strong> Take a photo of a logo or upload an existing image from your device.</p>
-              <p><strong>2. AI Analysis:</strong> Our advanced AI model analyzes the visual characteristics of the logo against a vast database of known brands.</p>
-              <p><strong>3. Review Results:</strong> Get detailed insights including the brand name, history, symbolic meaning, and an authenticity score.</p>
-              <p><strong>4. Report:</strong> If a logo appears suspicious or modified, you can report it directly to our team for further investigation.</p>
-            </div>
-          </motion.div>
-        </div>
-      )}
+      {/* ==================================================
+          FOOTER
+          ================================================== */}
 
-      {showAbout && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-2xl p-6 max-w-md w-full shadow-xl relative"
-          >
-            <button
-              onClick={() => setShowAbout(false)}
-              className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100 rounded-full transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <h3 className="text-xl font-bold text-neutral-900 mb-4">About BrandLens</h3>
-            <div className="space-y-4 text-neutral-600">
-              <p>BrandLens is an AI-powered brand identification and authenticity verification tool.</p>
-              <p>In a world where counterfeit products and brand impersonation are increasingly common, BrandLens helps consumers and professionals quickly verify the authenticity of logos they encounter in the wild.</p>
-              <p>Built with React, Tailwind CSS, and Google's Gemini AI.</p>
-            </div>
-          </motion.div>
-        </div>
-      )}
-      {showHistory && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-2xl p-6 max-w-3xl w-full shadow-xl relative max-h-[80vh] flex flex-col"
-          >
-            <button
-              onClick={() => setShowHistory(false)}
-              className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100 rounded-full transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <div className="flex items-center justify-between mb-6 pr-8">
-              <h3 className="text-xl font-bold text-neutral-900 flex items-center gap-2">
-                <History className="w-5 h-5" /> Scan History
-              </h3>
-              {history.length > 0 && (
-                <button 
-                  onClick={clearAllHistory}
-                  className="text-sm text-red-600 hover:text-red-700 font-medium flex items-center gap-1"
-                >
-                  <Trash2 className="w-4 h-4" /> Clear All
-                </button>
-              )}
-            </div>
-            
-            <div className="overflow-y-auto flex-1 pr-2 space-y-4">
-              {history.length === 0 ? (
-                <div className="text-center py-12 text-neutral-500">
-                  <History className="w-12 h-12 mx-auto text-neutral-300 mb-3" />
-                  <p>No scan history found.</p>
-                  <p className="text-sm mt-1">Scanned logos will appear here.</p>
-                </div>
-              ) : (
-                history.map((item) => (
-                  <div key={item.id} className="bg-neutral-50 border border-neutral-200 rounded-xl p-4 flex gap-4 items-start relative group">
-                    {item.imageUrl && (
-                      <img src={item.imageUrl} alt={item.brandName} className="w-20 h-20 object-contain bg-white rounded-lg border border-neutral-200 shrink-0" />
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2">
-                        <h4 className="font-bold text-neutral-900 truncate">{item.brandName}</h4>
-                        <span className={`text-xs font-bold px-2 py-1 rounded-full shrink-0 ${
-                          item.similarityPercentage >= 90 ? 'bg-emerald-100 text-emerald-700' :
-                          item.similarityPercentage >= 70 ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'
-                        }`}>
-                          {item.similarityPercentage}% Match
-                        </span>
-                      </div>
-                      <p className="text-sm text-neutral-600 mt-1 line-clamp-2">{item.companyInfo}</p>
-                      <p className="text-xs text-neutral-400 mt-2">
-                        {item.scannedAt?.toDate ? item.scannedAt.toDate().toLocaleDateString() : 'Just now'}
-                      </p>
-                    </div>
-                    <button 
-                      onClick={() => item.id && deleteHistoryItem(item.id)}
-                      className="opacity-0 group-hover:opacity-100 absolute bottom-4 right-4 p-2 text-neutral-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
-                      title="Delete item"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </motion.div>
-        </div>
-      )}
+      <Footer />
+
+
+      {/* ==================================================
+          HOW IT WORKS MODAL
+          ================================================== */}
+
+      <HowItWorksModal
+
+        isOpen={
+          showHowItWorks
+        }
+
+        onClose={() =>
+          setShowHowItWorks(false)
+        }
+
+      />
+
+
+      {/* ==================================================
+          ABOUT MODAL
+          ================================================== */}
+
+      <AboutModal
+
+        isOpen={
+          showAbout
+        }
+
+        onClose={() =>
+          setShowAbout(false)
+        }
+
+      />
+
+
+      {/* ==================================================
+          HISTORY MODAL
+          ================================================== */}
+
+      <HistoryModal
+
+        isOpen={
+          showHistory
+        }
+
+        history={
+          history
+        }
+
+        onClose={() =>
+          setShowHistory(false)
+        }
+
+        onDelete={
+          deleteHistoryItem
+        }
+
+        onClearAll={
+          clearAllHistory
+        }
+
+      />
+
     </div>
+
   );
 }
